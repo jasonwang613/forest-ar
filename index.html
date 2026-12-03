@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, user-scalable=no" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="theme-color" content="#0a241c" />
@@ -16,8 +16,9 @@
     :root { --moss:#0a241c; --gold:#e8e47a; --cream:#f3f0d8; --mist:#c5d8c0; }
     * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
     html, body { margin:0; width:100%; height:100%; height:100dvh; overflow:hidden; background:var(--moss); color:var(--cream);
-      font-family:"LXGW WenKai TC","Noto Serif TC","Songti TC",serif; touch-action:none; user-select:none; -webkit-user-select:none; }
-    #cam, #view { position:fixed; inset:0; width:100%; height:100%; }
+      font-family:"LXGW WenKai TC","Noto Serif TC","Songti TC",serif; touch-action:none; user-select:none; -webkit-user-select:none;
+      overscroll-behavior:none; -webkit-overscroll-behavior:none; }
+    #cam, #view { position:fixed; inset:0; width:100%; height:100%; touch-action:none; overscroll-behavior:none; }
     #cam { z-index:0; object-fit:cover; display:none; background:#000; }
     body.is-ar #cam { display:block; }
     #view { z-index:1; display:block; }
@@ -71,7 +72,7 @@
   </style>
 </head>
 <body>
-  <video id="cam" playsinline muted autoplay></video>
+  <video id="cam" playsinline webkit-playsinline muted autoplay></video>
   <canvas id="view"></canvas>
   <div id="hud">
     <div id="modeSwitch" role="switch" aria-checked="false" aria-label="顯示模式">
@@ -157,6 +158,14 @@ if (typeof ASSET_START !== 'undefined') {
   if (bg) bg.src = ASSET_START;
 }
 const TEX = { plant: null, animal: null, pano: null, ground: null, bobo: null };
+function canUseWebp() {
+  try {
+    const c = document.createElement('canvas');
+    c.width = c.height = 1;
+    return c.toDataURL('image/webp').indexOf('image/webp') === 0;
+  } catch (err) { return false; }
+}
+
 
 function loadTex(url) {
   return new Promise((resolve, reject) => {
@@ -190,22 +199,33 @@ async function loadAll() {
     document.body.dataset.assets = '1';
     enterBtn.disabled = false;
     enterBtn.textContent = '進入森林';
+    if (!canUseWebp()) toast('此裝置可能無法顯示部分圖片，請更新瀏覽器');
   } catch (err) {
     console.warn(err);
     document.body.dataset.assets = '0';
     enterBtn.disabled = false;
     enterBtn.textContent = '進入森林';
     toast('部分插畫素材載入失敗，仍可進入');
+    if (!canUseWebp()) toast('此裝置可能無法顯示部分圖片，請更新瀏覽器');
   }
 }
 await loadAll();
 const renderer = new THREE.WebGLRenderer({
   canvas, antialias: false, alpha: true, powerPreference: 'high-performance',
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.setClearColor(0x000000, 0);
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  toast('畫面暫時中斷，正在重新載入…');
+});
+canvas.addEventListener('webglcontextrestored', () => { location.reload(); });
+{
+  const maxTex = (renderer.capabilities && renderer.capabilities.maxTextureSize) || 4096;
+  if (maxTex < 2048) toast('此裝置顯示能力較有限，畫面可能較簡');
+}
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.08, 80);
@@ -1094,16 +1114,16 @@ function screenOrientationDeg() {
   if (typeof window.orientation === 'number') return window.orientation;
   return 0;
 }
+const _qTarget = new THREE.Quaternion();
 function applyDeviceOrientation(event) {
   const alpha = event.alpha != null ? THREE.MathUtils.degToRad(event.alpha) : 0;
   const beta = event.beta != null ? THREE.MathUtils.degToRad(event.beta) : 0;
   const gamma = event.gamma != null ? THREE.MathUtils.degToRad(event.gamma) : 0;
   const orient = THREE.MathUtils.degToRad(screenOrientationDeg());
   _euler.set(beta, alpha, -gamma, 'YXZ');
-  _qOrient.setFromEuler(_euler);
-  _qOrient.multiply(_q1);
-  _qOrient.multiply(_q0.setFromAxisAngle(_zee, -orient));
-  camera.quaternion.copy(_qOrient);
+  _qTarget.setFromEuler(_euler);
+  _qTarget.multiply(_q1);
+  _qTarget.multiply(_q0.setFromAxisAngle(_zee, -orient));
 }
 
 let dragging = false, lastX = 0, lastY = 0;
@@ -1131,52 +1151,108 @@ canvas.addEventListener('pointerdown', onPointerDown);
 window.addEventListener('pointermove', onPointerMove);
 window.addEventListener('pointerup', onPointerUp);
 window.addEventListener('pointercancel', onPointerUp);
+if (!window.PointerEvent) {
+  canvas.addEventListener('touchstart', (e) => { e.preventDefault(); onPointerDown(e.touches[0] || e); }, { passive: false });
+  window.addEventListener('touchmove', (e) => { if (!dragging || gotGyro) return; e.preventDefault(); onPointerMove(e.touches[0] || e); }, { passive: false });
+  window.addEventListener('touchend', onPointerUp);
+  window.addEventListener('touchcancel', onPointerUp);
+}
 
+let usingAbsoluteGyro = false;
 function onOrient(e) {
-  if (e.alpha == null && e.beta == null) return;
+  if (e.alpha == null && e.beta == null && e.gamma == null) return;
+  const isAbs = e.type === 'deviceorientationabsolute';
+  if (isAbs && gotGyro && !usingAbsoluteGyro) return;
+  if (isAbs) usingAbsoluteGyro = true;
+  else usingAbsoluteGyro = false;
   gotGyro = true;
   orientEvent = e;
 }
 function enableGyroListener() {
+  if (enableGyroListener._on) return;
+  enableGyroListener._on = true;
   window.addEventListener('deviceorientation', onOrient, true);
-  window.addEventListener('deviceorientationabsolute', onOrient, true);
+  setTimeout(() => {
+    if (!gotGyro) window.addEventListener('deviceorientationabsolute', onOrient, true);
+  }, 1000);
 }
-function applyLook() {
-  if (gotGyro && orientEvent) applyDeviceOrientation(orientEvent);
-  else camera.rotation.set(pitch, yaw, 0, 'YXZ');
+function applyLook(dt) {
+  if (gotGyro && orientEvent) {
+    applyDeviceOrientation(orientEvent);
+    const k = 1 - Math.pow(0.0008, Math.max(dt || 0.016, 0.001));
+    camera.quaternion.slerp(_qTarget, k);
+  } else {
+    camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  }
   const dn = performance.now() * 0.001;
   camera.position.set(Math.sin(dn * 0.37) * 0.16, 1.5 + Math.sin(dn * 0.51) * 0.03, Math.sin(dn * 0.29 + 1.3) * 0.12);
 }
 
-async function requestOrientationPermission() {
+function beginSensorPermission() {
+  const tasks = [];
   try {
     if (typeof DeviceOrientationEvent !== 'undefined' && typeof DeviceOrientationEvent.requestPermission === 'function') {
-      const res = await DeviceOrientationEvent.requestPermission();
-      if (res === 'granted') { enableGyroListener(); return true; }
-      return false;
+      tasks.push(DeviceOrientationEvent.requestPermission());
     }
-    enableGyroListener();
-    return true;
+  } catch (err) { tasks.push(Promise.resolve('denied')); }
+  try {
+    if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
+      tasks.push(DeviceMotionEvent.requestPermission().catch(() => 'denied'));
+    }
+  } catch (err) {}
+  return tasks;
+}
+async function settleSensorPermission(tasks) {
+  if (!tasks.length) { enableGyroListener(); return true; }
+  try {
+    const results = await Promise.all(tasks);
+    if (results[0] === 'granted') { enableGyroListener(); return true; }
+    return false;
   } catch (err) {
-    enableGyroListener();
     return false;
   }
 }
-async function requestCamera() {
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('no media');
-  const stream = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } },
+function beginCameraRequest() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    const err = new Error('no media');
+    err.name = 'NotFoundError';
+    return Promise.reject(err);
+  }
+  return navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: 'environment' } },
     audio: false,
   });
+}
+async function attachCamera(stream) {
+  if (mediaStream) stopCamera();
+  videoEl.setAttribute('playsinline', 'true');
+  videoEl.setAttribute('webkit-playsinline', 'true');
+  videoEl.playsInline = true;
+  videoEl.muted = true;
+  videoEl.autoplay = true;
+  videoEl.srcObject = stream;
+  mediaStream = stream;
+  try { await videoEl.play(); } catch (err) { /* iOS may need a later tap; switch handles retry */ }
+  cameraReady = true;
+}
+async function requestCamera() {
+  const stream = await beginCameraRequest();
+  await attachCamera(stream);
+}
+function stopCamera() {
   if (mediaStream) {
     try { mediaStream.getTracks().forEach((tr) => tr.stop()); } catch (err) {}
+    mediaStream = null;
   }
-  videoEl.srcObject = stream;
-  videoEl.setAttribute('playsinline', 'true');
-  videoEl.muted = true;
-  await videoEl.play();
-  mediaStream = stream;
-  cameraReady = true;
+  try { videoEl.pause(); } catch (err) {}
+  try { videoEl.srcObject = null; } catch (err) {}
+  cameraReady = false;
+}
+function cameraErrorToast(err) {
+  const name = (err && (err.name || err.message)) || '';
+  if (/NotAllowed|Permission|denied/i.test(name)) toast('尚未允許相機權限，已回到純森林模式');
+  else if (/NotFound|DevicesNotFound|no media/i.test(name)) toast('找不到可用相機，已回到純森林模式');
+  else toast('無法開啟相機，已回到純森林模式');
 }
 
 function setMode(next) {
@@ -1198,6 +1274,7 @@ function setMode(next) {
     leaves.instanceMatrix.needsUpdate = true;
     syncModeUI();
   } else {
+    stopCamera();
     hazeColor.set(0xa6c8b2);
     renderer.setClearColor(0x0a2a20, 1);
     leafUniforms.fogNear.value = 7;
@@ -1224,7 +1301,7 @@ async function requestMode(next) {
   if (next === 'vr') { setMode('vr'); return; }
   if (!cameraReady) {
     try { await requestCamera(); setMode('ar'); }
-    catch (err) { toast('無法開啟相機，仍使用純森林模式'); syncModeUI(); }
+    catch (err) { cameraErrorToast(err); syncModeUI(); }
     return;
   }
   setMode('ar');
@@ -1251,43 +1328,62 @@ async function finishSwitch(wantAR) {
   clearKnobInline();
   await requestMode(wantAR ? 'ar' : 'vr');
 }
-modeSwitch.addEventListener('pointerdown', (e) => {
-  swDrag = true; swMoved = false; swStartX = e.clientX; swStartAR = mode === 'ar';
-  modeSwitch.setPointerCapture(e.pointerId);
+function swDown(x) {
+  swDrag = true; swMoved = false; swStartX = x; swStartAR = mode === 'ar';
   modeSwitch.classList.add('is-drag');
-});
-modeSwitch.addEventListener('pointermove', (e) => {
+}
+function swMove(x) {
   if (!swDrag) return;
-  const dx = e.clientX - swStartX;
+  const dx = x - swStartX;
   if (Math.abs(dx) > 6) swMoved = true;
   const w = modeSwitch.clientWidth;
   const frac = (swStartAR ? 1 : 0) + dx / (w * 0.5);
   setKnobFrac(frac, false);
-});
-modeSwitch.addEventListener('pointerup', async (e) => {
+}
+async function swUp(x) {
   if (!swDrag) return;
   swDrag = false;
-  const dx = e.clientX - swStartX;
-  if (!swMoved) {
-    await finishSwitch(!swStartAR);
-    return;
-  }
+  if (!swMoved) { await finishSwitch(!swStartAR); return; }
   const mid = modeSwitch.getBoundingClientRect();
-  const wantAR = e.clientX >= mid.left + mid.width * 0.5;
+  const wantAR = x >= mid.left + mid.width * 0.5;
   await finishSwitch(wantAR);
-});
-modeSwitch.addEventListener('pointercancel', () => {
+}
+function swCancel() {
   if (!swDrag) return;
   swDrag = false;
   clearKnobInline();
   syncModeUI();
+}
+let swUsedPointer = false;
+modeSwitch.addEventListener('pointerdown', (e) => {
+  swUsedPointer = true;
+  swDown(e.clientX);
+  try { modeSwitch.setPointerCapture(e.pointerId); } catch (err) {}
 });
+modeSwitch.addEventListener('pointermove', (e) => { swMove(e.clientX); });
+modeSwitch.addEventListener('pointerup', (e) => { swUp(e.clientX); });
+modeSwitch.addEventListener('pointercancel', swCancel);
+modeSwitch.addEventListener('touchstart', (e) => {
+  if (swUsedPointer) return;
+  e.preventDefault();
+  swDown(e.changedTouches[0].clientX);
+}, { passive: false });
+modeSwitch.addEventListener('touchmove', (e) => {
+  if (swUsedPointer) return;
+  e.preventDefault();
+  swMove(e.changedTouches[0].clientX);
+}, { passive: false });
+modeSwitch.addEventListener('touchend', (e) => {
+  if (swUsedPointer) return;
+  swUp(e.changedTouches[0].clientX);
+}, { passive: false });
+modeSwitch.addEventListener('touchcancel', () => { if (!swUsedPointer) swCancel(); });
 
 let lastT = performance.now();
 function tick(now) {
   const dt = Math.min(0.05, (now - lastT) / 1000);
   lastT = now;
-  applyLook();
+  applyLook(dt);
   const t = now * 0.001;
   leafUniforms.time.value = t;
   if (rustlePoints.length) {
@@ -1319,45 +1415,68 @@ function tick(now) {
   requestAnimationFrame(tick);
 }
 
+function viewSize() {
+  const vv = window.visualViewport;
+  if (vv && vv.width && vv.height) return { w: Math.round(vv.width), h: Math.round(vv.height), x: vv.offsetLeft || 0, y: vv.offsetTop || 0 };
+  return { w: window.innerWidth, h: window.innerHeight, x: 0, y: 0 };
+}
 function onResize() {
-  const w = window.innerWidth, h = window.innerHeight;
-  camera.aspect = w / h;
+  const { w, h, x, y } = viewSize();
+  camera.aspect = w / Math.max(h, 1);
   camera.updateProjectionMatrix();
-  renderer.setSize(w, h);
+  renderer.setSize(w, h, false);
+  const t = (x || y) ? `translate(${x}px, ${y}px)` : '';
+  canvas.style.width = w + 'px';
+  canvas.style.height = h + 'px';
+  canvas.style.transform = t;
+  videoEl.style.width = w + 'px';
+  videoEl.style.height = h + 'px';
+  videoEl.style.transform = t;
 }
 window.addEventListener('resize', onResize);
 window.addEventListener('orientationchange', () => setTimeout(onResize, 250));
+if (window.visualViewport) {
+  visualViewport.addEventListener('resize', onResize);
+  visualViewport.addEventListener('scroll', onResize);
+}
 
-async function enterForest(forceVR) {
+async function enterForest(forceVR, sensorTasks, cameraPromise) {
   if (started) return;
   enterBtn.disabled = true;
   enterBtn.textContent = '進入中';
-  const gyroOk = forceVR ? (enableGyroListener(), false) : await requestOrientationPermission();
+  let gyroOk = false;
+  if (forceVR) enableGyroListener();
+  else gyroOk = await settleSensorPermission(sensorTasks || []);
   if (!forceVR) {
-    try { await requestCamera(); } catch (err) { cameraReady = false; }
+    try {
+      const stream = cameraPromise ? await cameraPromise : await beginCameraRequest();
+      await attachCamera(stream);
+    } catch (err) {
+      cameraReady = false;
+    }
   }
   started = true;
   document.body.classList.add('is-in');
   if (forceVR || !cameraReady) {
     setMode('vr');
-    if (!forceVR) toast('無法開啟相機，已切換為純森林模式');
+    if (!forceVR && !cameraReady && cameraPromise) toast('無法開啟相機，已切換為純森林模式');
   } else {
     setMode('ar');
   }
   startEl.classList.add('gone');
   setTimeout(() => { startEl.style.display = 'none'; }, 850);
   if (gotGyro || gyroOk) showHint('轉動手機，看看葉子後面會不會探出小動物');
-  else {
-    setTimeout(() => {
-      showHint(gotGyro ? '轉動手機，看看葉子後面會不會探出小動物' : '用手指拖曳畫面，即可轉視角');
-    }, 900);
-  }
+  else showHint('無法使用運動感測器，請用手指拖曳畫面轉視角');
   requestAnimationFrame(tick);
   document.body.dataset.ready = '1';
   document.body.dataset.version = '8-bobo';
 }
 
-enterBtn.addEventListener('click', () => enterForest(false));
+enterBtn.addEventListener('click', () => {
+  const sensorTasks = beginSensorPermission();
+  const cameraPromise = beginCameraRequest().catch((err) => { throw err; });
+  enterForest(false, sensorTasks, cameraPromise);
+});
 
 
 // ===== v7 zoo runtime =====
