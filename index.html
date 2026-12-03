@@ -23,17 +23,28 @@
     #view { z-index:1; display:block; }
     #hud { position:fixed; z-index:3; inset:0; pointer-events:none; }
     #hud button { pointer-events:auto; }
-    #modeBtn { position:absolute; top:max(14px,env(safe-area-inset-top)); right:max(14px,env(safe-area-inset-right));
-      border:1px solid rgba(243,240,216,.35); background:rgba(10,36,28,.55); color:var(--cream);
-      backdrop-filter:blur(10px); -webkit-backdrop-filter:blur(10px); font-family:inherit; font-size:15px;
-      letter-spacing:.12em; padding:10px 16px; border-radius:999px; display:none; cursor:pointer; }
-    body.is-in #modeBtn { display:block; }
-    #modeBtn:active { transform:scale(.97); }
+    #modeSwitch { pointer-events:auto; position:absolute; left:50%; bottom:max(16px, calc(env(safe-area-inset-bottom) + 10px));
+      transform:translateX(-50%); display:none; width:min(92vw, 360px); height:56px; box-sizing:border-box;
+      border-radius:999px; border:1px solid rgba(243,240,216,.38); background:rgba(10,36,28,.62);
+      backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px);
+      box-shadow:0 8px 28px rgba(0,0,0,.38); touch-action:none; cursor:pointer; user-select:none; overflow:hidden; }
+    body.is-in #modeSwitch { display:block; }
+    #modeSwitch .knob { position:absolute; top:4px; left:4px; width:calc(50% - 4px); height:48px; border-radius:999px;
+      background:linear-gradient(180deg,#3a6e48 0%,#1a4634 100%);
+      box-shadow:0 0 0 1px rgba(232,228,122,.5), 0 4px 14px rgba(0,0,0,.28);
+      transition:left .28s cubic-bezier(.22,.8,.28,1); pointer-events:none; z-index:0; }
+    #modeSwitch.is-ar .knob { left:calc(50% - 0px); }
+    #modeSwitch.is-drag .knob { transition:none; }
+    #modeSwitch .labs { position:relative; z-index:1; display:flex; height:100%; }
+    #modeSwitch .lab { flex:1; display:flex; align-items:center; justify-content:center; gap:4px;
+      font-family:inherit; font-size:15px; font-weight:700; letter-spacing:.06em; color:rgba(243,240,216,.62);
+      transition:color .25s ease; pointer-events:none; white-space:nowrap; }
+    #modeSwitch:not(.is-ar) .lab-vr, #modeSwitch.is-ar .lab-ar { color:var(--gold); text-shadow:0 1px 8px rgba(0,0,0,.35); }
     #hint, #toast { position:absolute; left:50%; transform:translateX(-50%); text-align:center; padding:8px 16px;
       border-radius:999px; background:rgba(10,36,28,.5); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px);
       font-size:14px; letter-spacing:.08em; opacity:0; transition:opacity .6s ease; max-width:min(90vw,420px); }
-    #hint { bottom:max(28px,env(safe-area-inset-bottom)); }
-    #toast { top:max(64px,calc(env(safe-area-inset-top) + 56px)); }
+    #hint { bottom:calc(max(16px, env(safe-area-inset-bottom) + 10px) + 56px + 12px); }
+    #toast { top:max(16px, calc(env(safe-area-inset-top) + 12px)); }
     #hint.show, #toast.show { opacity:1; }
     #start { position:fixed; inset:0; z-index:5; display:flex; flex-direction:column; align-items:center;
       justify-content:flex-end; padding:0 28px max(48px,env(safe-area-inset-bottom)); overflow:hidden; background:#0a241c; }
@@ -63,7 +74,13 @@
   <video id="cam" playsinline muted autoplay></video>
   <canvas id="view"></canvas>
   <div id="hud">
-    <button type="button" id="modeBtn">純森林模式</button>
+    <div id="modeSwitch" role="switch" aria-checked="false" aria-label="顯示模式">
+      <div class="knob" aria-hidden="true"></div>
+      <div class="labs">
+        <span class="lab lab-vr">🌲 純森林</span>
+        <span class="lab lab-ar">📷 擴增實境</span>
+      </div>
+    </div>
     <div id="toast" role="status"></div>
     <div id="hint">轉動手機，環顧這片森林</div>
   </div>
@@ -83,7 +100,7 @@ import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.m
 const $ = (id) => document.getElementById(id);
 const startEl = $('start');
 const enterBtn = $('enter');
-const modeBtn = $('modeBtn');
+const modeSwitch = $('modeSwitch');
 const toastEl = $('toast');
 const hintEl = $('hint');
 const videoEl = $('cam');
@@ -1179,7 +1196,7 @@ function setMode(next) {
       leaves.setMatrixAt(L.i, dummy.matrix);
     }
     leaves.instanceMatrix.needsUpdate = true;
-    modeBtn.textContent = '純森林模式';
+    syncModeUI();
   } else {
     hazeColor.set(0xa6c8b2);
     renderer.setClearColor(0x0a2a20, 1);
@@ -1192,18 +1209,78 @@ function setMode(next) {
       leaves.setMatrixAt(L.i, dummy.matrix);
     }
     leaves.instanceMatrix.needsUpdate = true;
-    modeBtn.textContent = '鏡頭實境';
+    syncModeUI();
   }
 }
 
-modeBtn.addEventListener('click', async () => {
-  if (mode === 'ar') { setMode('vr'); return; }
+function syncModeUI() {
+  const isAR = mode === 'ar';
+  modeSwitch.classList.toggle('is-ar', isAR);
+  modeSwitch.setAttribute('aria-checked', String(isAR));
+}
+
+async function requestMode(next) {
+  if (next === mode) { syncModeUI(); return; }
+  if (next === 'vr') { setMode('vr'); return; }
   if (!cameraReady) {
     try { await requestCamera(); setMode('ar'); }
-    catch (err) { toast('無法開啟相機，仍使用純森林模式'); }
+    catch (err) { toast('無法開啟相機，仍使用純森林模式'); syncModeUI(); }
     return;
   }
   setMode('ar');
+}
+
+let swDrag = false, swStartX = 0, swStartAR = false, swMoved = false;
+function knobLeftFor(frac) {
+  const w = modeSwitch.clientWidth;
+  const kw = modeSwitch.querySelector('.knob').offsetWidth;
+  const min = 4, max = Math.max(min, w - kw - 4);
+  return min + (max - min) * Math.max(0, Math.min(1, frac));
+}
+function setKnobFrac(frac, animate) {
+  const knob = modeSwitch.querySelector('.knob');
+  modeSwitch.classList.toggle('is-drag', !animate);
+  knob.style.left = knobLeftFor(frac) + 'px';
+}
+function clearKnobInline() {
+  const knob = modeSwitch.querySelector('.knob');
+  modeSwitch.classList.remove('is-drag');
+  knob.style.left = '';
+}
+async function finishSwitch(wantAR) {
+  clearKnobInline();
+  await requestMode(wantAR ? 'ar' : 'vr');
+}
+modeSwitch.addEventListener('pointerdown', (e) => {
+  swDrag = true; swMoved = false; swStartX = e.clientX; swStartAR = mode === 'ar';
+  modeSwitch.setPointerCapture(e.pointerId);
+  modeSwitch.classList.add('is-drag');
+});
+modeSwitch.addEventListener('pointermove', (e) => {
+  if (!swDrag) return;
+  const dx = e.clientX - swStartX;
+  if (Math.abs(dx) > 6) swMoved = true;
+  const w = modeSwitch.clientWidth;
+  const frac = (swStartAR ? 1 : 0) + dx / (w * 0.5);
+  setKnobFrac(frac, false);
+});
+modeSwitch.addEventListener('pointerup', async (e) => {
+  if (!swDrag) return;
+  swDrag = false;
+  const dx = e.clientX - swStartX;
+  if (!swMoved) {
+    await finishSwitch(!swStartAR);
+    return;
+  }
+  const mid = modeSwitch.getBoundingClientRect();
+  const wantAR = e.clientX >= mid.left + mid.width * 0.5;
+  await finishSwitch(wantAR);
+});
+modeSwitch.addEventListener('pointercancel', () => {
+  if (!swDrag) return;
+  swDrag = false;
+  clearKnobInline();
+  syncModeUI();
 });
 
 let lastT = performance.now();
